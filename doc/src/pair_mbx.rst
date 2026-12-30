@@ -193,6 +193,8 @@ runs on the GPU, if all of the following is true:
 * LAMMPS runs with **one MPI rank**. MBX then computes the complete box in
   one call, without ghost atoms. Set ``OMP_NUM_THREADS`` to a few threads
   (e.g. 4) for the work that remains on the CPU.
+* a periodic box is at least twice the cutoff wide in each direction. The
+  run stops if the box becomes narrower.
 * the MBX library has GPU code for the monomers and the settings of the run.
   There is none for external charges (`dp1`), classical force field monomers
   (`ff_mons` in the JSON file), the 4-body term, Buckingham and Lennard-Jones

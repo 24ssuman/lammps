@@ -169,6 +169,7 @@ class FixMBX : public Fix {
 
   void choose_device();
   int ask_gpu(std::string &);
+  bool box_too_narrow() const;
   void mbx_init_whole();
   void mbx_update_xyz_whole();
 

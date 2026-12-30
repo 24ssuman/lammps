@@ -662,6 +662,8 @@ void FixMBX::choose_device()
   int how = 0;
   if (nprocs > 1)
     reason = "the GPU is used with one MPI rank only";
+  else if (box_too_narrow())
+    reason = "the box is narrower than twice the cutoff";
   else if (bblock::System::GpuUse(true, reason))
     how = ask_gpu(reason);
 
@@ -681,6 +683,25 @@ void FixMBX::choose_device()
 #endif
 
   if (whole_box) utils::logmesg(lmp, "[MBX] Running on the GPU\n");
+}
+
+/* ----------------------------------------------------------------------
+   GPU: MBX has one periodic box without ghost molecules and takes the nearest
+   image of each pair.  In a box narrower than twice the cutoff an atom has
+   further neighbors among the other images, which LAMMPS passes as ghosts to
+   the CPU version.
+------------------------------------------------------------------------- */
+
+bool FixMBX::box_too_narrow() const
+{
+  if (domain->nonperiodic) return false;
+
+  const double *const h = domain->h_inv;    // distance of opposite faces = 1 / length of a row
+  const double rows[3] = {h[0] * h[0] + h[5] * h[5] + h[4] * h[4], h[1] * h[1] + h[3] * h[3],
+                          h[2] * h[2]};
+  const double longest = std::max({rows[0], rows[1], rows[2]});
+  const double cut = pair_mbx->cut_global;
+  return 4.0 * cut * cut * longest > 1.0;
 }
 
 /* ----------------------------------------------------------------------
@@ -1482,6 +1503,8 @@ void FixMBX::mbx_update_xyz_whole()
   }
 
   if (new_box) {
+    if (box_too_narrow())
+      error->all(FLERR, "[MBX] The box is narrower than twice the cutoff, use gpu off");
     const double *const c = whole_cell;
     const std::vector<double> box = {c[0], 0.0, 0.0, c[3], c[1], 0.0, c[4], c[5], c[2]};
 #if MBX_HAS_GPU_CONTROL >= 3
