@@ -166,8 +166,13 @@ else()
   file(MAKE_DIRECTORY ${MBX_INCLUDE_DIRS})
 
   target_include_directories(LAMMPS::MBX INTERFACE ${MBX_INCLUDE_DIRS})
-  target_link_directories(LAMMPS::MBX INTERFACE ${MBX_LIBRARY_DIRS})
-  target_link_libraries(LAMMPS::MBX INTERFACE "${MBX_LINK_LIBS};${MBX_LIBRARIES};${CMAKE_DL_LIBS}")
+  # MBX_LINK_LIBRARIES holds the full path of libmbx. With it CMake records the folder of a shared libmbx
+  # in the executable. A static libmbx also needs the libraries it was built with (e.g. those of CUDA).
+  if(MBX_LINK_LIBRARIES MATCHES "\\.a(;|$)")
+    target_link_libraries(LAMMPS::MBX INTERFACE "${MBX_LINK_LIBRARIES};${MBX_STATIC_LDFLAGS};${MBX_LINK_LIBS};${CMAKE_DL_LIBS}")
+  else()
+    target_link_libraries(LAMMPS::MBX INTERFACE "${MBX_LINK_LIBS};${MBX_LINK_LIBRARIES};${CMAKE_DL_LIBS}")
+  endif()
 
   if(CMAKE_PROJECT_NAME STREQUAL "lammps")
     target_link_libraries(lammps PUBLIC LAMMPS::MBX)

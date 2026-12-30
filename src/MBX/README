@@ -20,3 +20,7 @@ These examples include scripts for running simulations
 with MB-pol and other MB-nrg potentials.
 
 For questions, please use the MBX Google group https://groups.google.com/g/mbx-users
+
+GPU: if the installed MBX library was built with --enable-cuda and
+--enable-mpi, the pair style runs on the GPU when LAMMPS is started with one
+MPI rank. See "Use of a GPU" in doc/src/pair_mbx.rst.

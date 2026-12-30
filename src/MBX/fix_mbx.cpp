@@ -279,6 +279,13 @@ bool FixMBX::validateMBXFixParameters(int narg, char **arg)
       int aspc_reset = utils::inumeric(FLERR, arg[input_validation_index + 1], false, lmp);
       if (aspc_reset < 1) error->all(FLERR, "[MBX] aspc/reset value must be positive");
       input_validation_index += 2;
+    } else if (strcmp(arg[input_validation_index], "gpu") == 0) {
+      if (input_validation_index + 1 >= narg)
+        error->all(FLERR, "[MBX] Not enough arguments to read gpu value");
+      const std::string value = arg[input_validation_index + 1];
+      if (value != "auto" && value != "on" && value != "off")
+        error->all(FLERR, "[MBX] gpu value must be auto, on or off, not {}", value);
+      input_validation_index += 2;
     } else {
       error->all(FLERR, "[MBX] Unknown keyword: {}", arg[input_validation_index]);
     }
@@ -301,6 +308,8 @@ FixMBX::FixMBX(LAMMPS *lmp, int narg, char **arg) : Fix(lmp, narg, arg)
 
   me = comm->me;
   nprocs = comm->nprocs;
+  gpu_mode = GPU_AUTO;
+  whole_box = false;
   mbx_impl = new MBXImpl;    //PImpl idiom to hide MBX implementation details
 
   // validate input arguments
@@ -398,6 +407,14 @@ FixMBX::FixMBX(LAMMPS *lmp, int narg, char **arg) : Fix(lmp, narg, arg)
       print_dipoles = true;    // dipoles are now always printed by default
     } else if (strcmp(arg[iarg], "aspc/reset") == 0) {
       aspc_step_reset = utils::inumeric(FLERR, arg[++iarg], false, lmp);
+    } else if (strcmp(arg[iarg], "gpu") == 0) {
+      ++iarg;
+      if (strcmp(arg[iarg], "on") == 0)
+        gpu_mode = GPU_ON;
+      else if (strcmp(arg[iarg], "off") == 0)
+        gpu_mode = GPU_OFF;
+      else
+        gpu_mode = GPU_AUTO;
     } else {
       error->all(FLERR, "[MBX] Unknown keyword in fix mbx command: {}", arg[iarg]);
     }
@@ -481,6 +498,8 @@ FixMBX::FixMBX(LAMMPS *lmp, int narg, char **arg) : Fix(lmp, narg, arg)
 
     MPI_Bcast(json_settings.data(), size + 1, MPI_CHAR, 0, world);
   }
+
+  choose_device();
 
   memory->create(mbxt_count, FixMBX::MBXT_LABELS::NUM_TIMERS, "fixmbx:mbxt_count");
   memory->create(mbxt_time, FixMBX::MBXT_LABELS::NUM_TIMERS, "fixmbx:mbxt_time");
@@ -603,11 +622,69 @@ void FixMBX::init()
 
 /* ---------------------------------------------------------------------- */
 
+// Decide between the GPU and the CPU, before the first MBX system is made.
+// The GPU code of MBX computes a complete box in one call and has no version for ghost molecules or
+// for external charges (dp1).  Everything else runs on the CPU as with an MBX library without GPU.
+
+void FixMBX::choose_device()
+{
+  std::string reason;
+
+#ifdef MBX_HAS_GPU_CONTROL
+  if (gpu_mode == GPU_OFF) {
+    bblock::System::GpuDisable();
+    return;
+  }
+
+  if (nprocs > 1) {
+    reason = "the GPU is used with one MPI rank only";
+  } else {
+    for (int i = 0; i < num_mol_types; ++i)
+      if (strcmp(mol_names[i], "dp1") == 0) reason = "external charges (dp1) have no GPU code";
+
+    if (use_json) {
+      auto j = nlohmann::json::parse(json_settings.c_str(), nullptr, false);
+      if (j.is_object() && j.contains("MBX") && j["MBX"].is_object()) {
+        const auto &m = j["MBX"];
+        if (m.contains("dipole_method") && m["dipole_method"] != "cg")
+          reason = "the GPU needs \"dipole_method\": \"cg\" in the MBX json file";
+        if (m.contains("ff_mons") && !m["ff_mons"].empty())
+          reason = "classical force field monomers (ff_mons) have no GPU code";
+      }
+    }
+  }
+
+  // ask on one rank only, since the question starts the GPU
+
+  int active = 0;
+  if (me == 0) active = bblock::System::GpuActive() ? 1 : 0;
+  MPI_Bcast(&active, 1, MPI_INT, 0, world);
+
+  if (!active)
+    reason = "MBX was built without --enable-cuda, finds no GPU, or MBX_DEVICE is cpu";
+  else if (reason.empty())
+    whole_box = true;
+
+  if (!whole_box) {
+    bblock::System::GpuDisable();
+    if (gpu_mode == GPU_ON) error->all(FLERR, "[MBX] gpu on is not possible: {}", reason);
+    if (active && me == 0) error->warning(FLERR, "[MBX] Running on the CPU: {}", reason);
+  }
+#else
+  if (gpu_mode == GPU_ON)
+    error->all(FLERR, "[MBX] gpu on is not possible: this MBX library has no GPU version");
+#endif
+
+  if (whole_box) utils::logmesg(lmp, "[MBX] Running on the GPU\n");
+}
+
+/* ---------------------------------------------------------------------- */
+
 // Fill mol_type and mol_anchor arrays from atom data
 void FixMBX::mbx_fill_system_information_from_atom()
 {
   const int nlocal = atom->nlocal;
-  const int nghost = atom->nghost;
+  const int nghost = whole_box ? 0 : atom->nghost;    // the whole box needs no ghosts
   const int nall = nlocal + nghost;
 
   tagint *tag = atom->tag;
@@ -683,6 +760,11 @@ void FixMBX::post_neighbor()
   // setup after neighbor build
 
   mbx_fill_system_information_from_atom();
+
+  if (whole_box) {
+    mbx_init_whole();
+    return;
+  }
 
   // tear down existing MBX objects
 
@@ -771,6 +853,12 @@ void FixMBX::pre_force(int /*vflag*/)
   // update coordinates in MBX objects
 
   if (has_gcmc) post_neighbor();
+
+  if (whole_box) {
+    mbx_update_xyz_whole();
+    return;
+  }
+
   mbx_update_xyz();
   mbx_update_xyz_local();
 }
@@ -886,6 +974,22 @@ void FixMBX::mbx_get_dipoles_local()
     std::vector<double> mu_perm;
     std::vector<double> mu_ind;
     std::vector<double> mu_tot;
+
+    if (whole_box) {
+      mbx_impl->ptr_mbx->GetMolecularDipoles(mu_perm, mu_ind);
+
+      for (size_t m = 0; m < whole_anchor.size(); ++m) {
+        double *const d = mbx_dip[atom->map(whole_anchor[m])];
+        for (int k = 0; k < 3; ++k) {
+          d[k] = mu_perm[3 * m + k];
+          d[3 + k] = mu_ind[3 * m + k];
+          d[6 + k] = d[k] + d[3 + k];
+        }
+      }
+
+      array_atom = mbx_dip;
+      return;
+    }
 
     mbx_impl->ptr_mbx_local->GetMolecularDipoles(mu_perm, mu_ind);
 
@@ -1196,6 +1300,161 @@ void FixMBX::mbx_init()
   }
 
   mbxt_stop(MBXT_LABELS::INIT);
+}
+
+/* ----------------------------------------------------------------------
+   GPU: MBX instance with every molecule of the box, each of them once.
+   Molecules are ordered by atom ID, so the order in which LAMMPS keeps its
+   atoms does not matter and the instance stays valid until molecules are
+   added or removed.  MBX then keeps its own lists on the GPU as well.
+------------------------------------------------------------------------- */
+
+void FixMBX::mbx_init_whole()
+{
+  mbxt_start(MBXT_LABELS::INIT);
+
+  const int nlocal = atom->nlocal;
+  const tagint *const tag = atom->tag;
+
+  std::vector<std::pair<tagint, int>> mols;
+  bool is_ext = false;
+  bigint natoms = 0;
+  for (int i = 0; i < nlocal; ++i) {
+    if (!mol_anchor[i]) continue;
+    mols.emplace_back(tag[i], mol_type[i]);
+    natoms += get_num_atoms_per_monomer(mol_names[mol_type[i]], is_ext);
+  }
+  std::sort(mols.begin(), mols.end());
+
+  if (natoms != nlocal)
+    error->all(FLERR, "[MBX] {} of {} atoms belong to complete molecules", natoms, nlocal);
+
+  bool same = mbx_impl->ptr_mbx && mols.size() == whole_anchor.size();
+  for (size_t m = 0; same && m < mols.size(); ++m)
+    same = mols[m].first == whole_anchor[m] && mols[m].second == whole_mtype[m];
+
+  if (same) {
+    mbxt_stop(MBXT_LABELS::INIT);
+    return;
+  }
+
+  whole_anchor.clear();
+  whole_mtype.clear();
+  for (const auto &m : mols) {
+    whole_anchor.push_back(m.first);
+    whole_mtype.push_back(m.second);
+  }
+  mbx_num_atoms = (int) natoms;
+
+  delete mbx_impl->ptr_mbx;
+  mbx_impl->ptr_mbx = new bblock::System();
+  auto *const mbx = mbx_impl->ptr_mbx;
+
+  double **x = atom->x;
+  double ximage[3];
+
+  for (size_t m = 0; m < whole_anchor.size(); ++m) {
+    char *const name = mol_names[whole_mtype[m]];
+    const int na = get_num_atoms_per_monomer(name, is_ext);
+    const double *const x0 = x[atom->map(whole_anchor[m])];
+
+    std::vector<double> xyz;
+    for (int j = 0; j < na; ++j) {
+      domain->closest_image(x0, x[atom->map(whole_anchor[m] + j)], ximage);
+      for (int k = 0; k < 3; ++k) xyz.push_back(ximage[k] - domain->boxlo[k]);
+    }
+
+    std::vector<std::string> names;
+    add_monomer_atom_types(name, names);
+    mbx->AddMonomer(xyz, names, name, 1, whole_anchor[m]);
+    mbx->AddMolecule({m});
+  }
+
+  if (use_json) {
+    mbx->SetUpFromJson(json_settings);
+    if (fabs(mbx->GetRealspaceCutoff() - pair_mbx->cut_global) > 1.0e-4)
+      error->all(FLERR, "[MBX] cutoff not consistent with LAMMPS");
+  } else {
+    mbx->SetRealspaceCutoff(pair_mbx->cut_global);
+    mbx->SetUpFromJson();
+  }
+
+  if (mbx->GetDipoleMethod() != "cg")
+    error->all(FLERR, "[MBX] the GPU needs \"dipole_method\": \"cg\" in the MBX json file");
+
+  if (domain->nonperiodic && (domain->xperiodic || domain->yperiodic || domain->zperiodic))
+    error->all(FLERR, "[MBX] System must be fully periodic or non-periodic with MBX");
+
+  double elec_alpha, disp_alpha, grid;
+  size_t spline;
+  mbx->GetEwaldParamsElectrostatics(elec_alpha, grid, spline);
+  mbx->GetEwaldParamsDispersion(disp_alpha, grid, spline);
+  if (domain->nonperiodic && (elec_alpha > 0.0 || disp_alpha > 0.0))
+    error->all(FLERR,
+               "[MBX] Ewald parameters set (alpha_ewald_elec = {}, alpha_ewald_disp = {}), but "
+               "system is not periodic",
+               elec_alpha, disp_alpha);
+  if (!domain->nonperiodic && (elec_alpha == 0.0 || disp_alpha == 0.0))
+    error->warning(FLERR, "[MBX] System is periodic, but Ewald alpha parameters not set");
+
+  mbx->SetPeriodicity(!domain->nonperiodic);
+  if (domain->nonperiodic) mbx->SetPBC({});
+  for (double &c : whole_cell) c = 0.0;    // set at the first mbx_update_xyz_whole()
+
+  // the pair styles that compute electrostatics twice, as in mbx_init()
+
+  if (force->pair_match(".*coul/cut.*", 0) || force->pair_match(".*coul/long.*", 0))
+    error->all(FLERR,
+               "[MBX] Incompatible coul/cut or coul/long pair style: coulombic interactions should "
+               "be handled internally by MBX");
+
+  if (print_verbose && first_step)
+    utils::logmesg(lmp, "\n[MBX] Settings\n{}\n", mbx->GetCurrentSystemConfig());
+
+  mbxt_stop(MBXT_LABELS::INIT);
+}
+
+/* ----------------------------------------------------------------------
+   GPU: coordinates and box of this step.  Molecules are passed unwrapped, so
+   that none jumps when LAMMPS moves it to the other side of the box: the lists
+   that MBX keeps on the GPU follow the distance a molecule has moved.
+------------------------------------------------------------------------- */
+
+void FixMBX::mbx_update_xyz_whole()
+{
+  mbxt_start(MBXT_LABELS::UPDATE_XYZ);
+
+  auto *const mbx = mbx_impl->ptr_mbx;
+
+  if (!domain->nonperiodic) {
+    const double cell[6] = {domain->xprd, domain->yprd, domain->zprd,
+                            domain->xy,   domain->xz,   domain->yz};
+    if (!std::equal(cell, cell + 6, whole_cell)) {
+      std::copy(cell, cell + 6, whole_cell);
+      mbx->SetPBC({cell[0], 0.0, 0.0, cell[3], cell[1], 0.0, cell[4], cell[5], cell[2]});
+    }
+  }
+
+  double **x = atom->x;
+  std::vector<double> xyz(3 * (size_t) mbx_num_atoms);
+  double xu[3], ximage[3];
+  bool is_ext = false;
+  size_t n = 0;
+
+  for (size_t m = 0; m < whole_anchor.size(); ++m) {
+    const int na = get_num_atoms_per_monomer(mol_names[whole_mtype[m]], is_ext);
+    const int i = atom->map(whole_anchor[m]);
+    domain->unmap(x[i], atom->image[i], xu);
+    for (int k = 0; k < 3; ++k) xyz[n++] = xu[k] - domain->boxlo[k];
+    for (int j = 1; j < na; ++j) {
+      domain->closest_image(x[i], x[atom->map(whole_anchor[m] + j)], ximage);
+      for (int k = 0; k < 3; ++k) xyz[n++] = ximage[k] + (xu[k] - x[i][k]) - domain->boxlo[k];
+    }
+  }
+
+  mbx->SetRealXyz(xyz);
+
+  mbxt_stop(MBXT_LABELS::UPDATE_XYZ);
 }
 
 /* ----------------------------------------------------------------------
@@ -1815,6 +2074,11 @@ void FixMBX::mbxt_write_summary()
   mbxt_print_time("UPDATE_XYZ", MBXT_LABELS::UPDATE_XYZ, t);
   mbxt_print_time("ACCUMULATE_F", MBXT_LABELS::ACCUMULATE_F, t);
 
+  if (whole_box) {    // the GPU computes all terms in one call
+    mbxt_print_time("ENERGY (GPU)", MBXT_LABELS::ENERGY_WHOLE, t);
+    return;
+  }
+
   mbxt_print_time("E1B", MBXT_LABELS::E1B, t);
   mbxt_print_time("E2B", MBXT_LABELS::E2B_GHOST, t);
   mbxt_print_time("E3B", MBXT_LABELS::E3B_GHOST, t);
@@ -1868,7 +2132,7 @@ int FixMBX::get_num_atoms_per_monomer(char *name, bool &inc_e)
   int na;
   inc_e = false;
 
-  if (strcmp("h2o", name) == 0)
+  if (strcmp("h2o", name) == 0 || strcmp("h2o_pifs", name) == 0)
     na = 3;
   else if (strcmp("li+", name) == 0)
     na = 1;
@@ -1946,7 +2210,7 @@ int FixMBX::get_include_monomer(char *name, int anchor, bool &inc, bool &inc_e)
 
 void FixMBX::add_monomer_atom_types(char *name, std::vector<std::string> &n)
 {
-  if (strcmp("h2o", name) == 0) {
+  if (strcmp("h2o", name) == 0 || strcmp("h2o_pifs", name) == 0) {
     n.emplace_back("O");
     n.emplace_back("H");
     n.emplace_back("H");

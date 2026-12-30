@@ -71,6 +71,7 @@ PairMBX::PairMBX(LAMMPS *lmp) : Pair(lmp)
   one_coeff = 1;
 
   mbx_total_energy = 0;
+  fix_MBX = nullptr;
 
   me = comm->me;
 
@@ -98,6 +99,11 @@ void PairMBX::compute(int eflag, int vflag)
 {
 
   ev_init(eflag, vflag);
+
+  if (fix_MBX->whole_box) {
+    compute_whole();
+    return;
+  }
 
   // compute energy+gradients in parallel
 
@@ -221,6 +227,65 @@ void PairMBX::compute(int eflag, int vflag)
     pvector[9] = mbx_total_energy;
 
   }
+}
+
+/* ----------------------------------------------------------------------
+   GPU: energy, forces and virial of the whole box in one call.  One MPI rank,
+   every molecule once and no ghosts, so the forces go to the owned atoms.
+------------------------------------------------------------------------- */
+
+void PairMBX::compute_whole()
+{
+#ifdef MBX_HAS_GPU_CONTROL
+  bblock::System *const mbx = fix_MBX->mbx_impl->ptr_mbx;
+
+  fix_MBX->mbxt_start(FixMBX::MBXT_LABELS::ENERGY_WHOLE);
+  mbx_total_energy = mbx->Energy(true);
+  fix_MBX->mbxt_stop(FixMBX::MBXT_LABELS::ENERGY_WHOLE);
+
+  fix_MBX->mbxt_start(FixMBX::MBXT_LABELS::ACCUMULATE_F);
+
+  const std::vector<double> grads = mbx->GetRealGrads();
+  double **f = atom->f;
+  bool is_ext = false;
+  size_t n = 0;
+  for (size_t m = 0; m < fix_MBX->whole_anchor.size(); ++m) {
+    const int na =
+        fix_MBX->get_num_atoms_per_monomer(fix_MBX->mol_names[fix_MBX->whole_mtype[m]], is_ext);
+    for (int j = 0; j < na; ++j) {
+      double *const fi = f[atom->map(fix_MBX->whole_anchor[m] + j)];
+      for (int k = 0; k < 3; ++k) fi[k] -= grads[n++];
+    }
+  }
+
+  if (vflag_either) {
+    const std::vector<double> v = mbx->GetVirial();    // MBX: xx, xy, xz, yx, yy, yz, zx, zy, zz
+    const int index[6] = {0, 4, 8, 1, 2, 5};           // LAMMPS: xx, yy, zz, xy, xz, yz
+    for (int k = 0; k < 6; ++k) virial[k] += v[index[k]];
+  }
+
+  if (evflag) {
+    eng_vdwl = mbx_total_energy;
+
+    const std::vector<double> e = mbx->GetEnergyTerms();
+    for (int k = 0; k < 6; ++k) pvector[k] = e[k];    // 1b, 2b, 3b, 4b, disp, buck
+    pvector[6] = mbx->GetPermanentElectrostaticEnergy();
+    pvector[7] = mbx->GetInducedElectrostaticEnergy();
+    pvector[8] = e[6];
+    pvector[9] = mbx_total_energy;
+  }
+
+  fix_MBX->mbxt_stop(FixMBX::MBXT_LABELS::ACCUMULATE_F);
+#endif
+}
+
+/* ----------------------------------------------------------------------
+   neighbor list: MBX makes its own, on the GPU no list of LAMMPS is needed
+------------------------------------------------------------------------- */
+
+void PairMBX::init_style()
+{
+  if (!fix_MBX || !fix_MBX->whole_box) Pair::init_style();
 }
 
 /* ----------------------------------------------------------------------

@@ -1419,6 +1419,20 @@ then load this plugin at runtime with the :doc:`plugin command
       ``MBXMINGW_SHA256`` work like ``MBXLIB_URL`` and ``MBXLIB_SHA256``
       for the compiled library.
 
+      An MBX library that is already installed is used instead of the
+      download if ``pkg-config`` finds it.  This is the way to use a GPU
+      version of MBX: build and install MBX first with ``--enable-cuda
+      --enable-mpi --enable-shared`` and the same MPI library as LAMMPS,
+      then
+
+      .. code-block:: bash
+
+         export PKG_CONFIG_PATH=$PKG_CONFIG_PATH:/path/to/mbx/lib/pkgconfig
+         cmake -S cmake -B build -C cmake/presets/basic.cmake -D PKG_MBX=yes -D PKG_EXTRA-PAIR=yes
+         cmake --build build
+
+      See :doc:`pair_style mbx <pair_mbx>` for how the GPU is used.
+
    .. tab:: Traditional make
 
       The MBX package does not support the traditional make

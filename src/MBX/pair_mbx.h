@@ -37,6 +37,7 @@ class PairMBX : public Pair {
 
   void settings(int, char **) override;
   void coeff(int, char **) override;
+  void init_style() override;
   double init_one(int, int) override;
 
  protected:
@@ -60,6 +61,8 @@ class PairMBX : public Pair {
   double mbx_virial[6];
 
   virtual void allocate();
+
+  void compute_whole();    // GPU: whole box in one call
 
   void accumulate_f(bool);
   void accumulate_f_all(bool);    // local + ghost

@@ -22,6 +22,8 @@ FixStyle(MBX, FixMBX)
 
 #include "fix.h"
 
+#include <vector>
+
 namespace LAMMPS_NS {
 
 class FixMBX : public Fix {
@@ -79,6 +81,16 @@ class FixMBX : public Fix {
   int *mol_anchor;    // per-atom array 1/0 if anchor atom of a molecule
   int *mol_local;     // per-molecule array 1/0 if molecule has at least one local particle
 
+  // GPU: with one MPI rank and an MBX library built for GPUs, one MBX system with every molecule of
+  // the box (no ghosts) replaces the two systems below.  It is kept between neighbor list builds.
+
+  enum { GPU_OFF, GPU_AUTO, GPU_ON };
+  int gpu_mode;      // keyword gpu
+  bool whole_box;    // true if this way is used
+  std::vector<tagint> whole_anchor;    // tag of the first atom of each molecule, ascending
+  std::vector<int> whole_mtype;        // type of each molecule, same order
+  double whole_cell[6];                // xprd, yprd, zprd, xy, xz, yz the MBX system has now
+
   int mbx_num_atoms, mbx_num_ext;
   int mbx_num_atoms_local, mbx_num_ext_local;
 
@@ -130,6 +142,8 @@ class FixMBX : public Fix {
     DISP_PME_SETUP,
     DISP_PME_E,
 
+    ENERGY_WHOLE,
+
     NUM_TIMERS
   };
 
@@ -153,6 +167,10 @@ class FixMBX : public Fix {
 
   void mbx_update_xyz();
   void mbx_update_xyz_local();
+
+  void choose_device();
+  void mbx_init_whole();
+  void mbx_update_xyz_whole();
 
   void mbx_fill_system_information_from_atom();
 

@@ -113,13 +113,14 @@ to specify the mapping of LAMMPS atom IDs to MBX monomers. The syntax is as foll
 
 .. code-block:: LAMMPS
 
-    pair_coeff * * num_mon_types mon_name atom_mapping <mon_name2> <atom_mapping2> ... json mbx.json print/settings
+    pair_coeff * * num_mon_types mon_name atom_mapping <mon_name2> <atom_mapping2> ... json mbx.json print/settings gpu value
 
 * num_mon_types = number of monomer types in the system
 * mon_name = name of the monomer type (e.g. h2o, ch4, etc)
 * atom mapping = list of LAMMPS atom IDs that correspond to the atoms in the monomer
 * *json* arg = specifies the name of the MBX json configuration file, such as mbx.json
 * print/settings = optionally print MBX settings to logfile
+* gpu value = *auto* or *on* or *off* (optional, default *auto*), see "Use of a GPU" below
 
 
 The *num_mon_types* argument specifies the number of different MB-nrg
@@ -174,6 +175,38 @@ more details on how to create this file.
 The *print/settings* argument optionally will print the MBX settings to the LAMMPS
 logfile at the start of the simulation. This is optionally used for debugging and
 ensuring that the settings are being correctly applied.
+
+
+Use of a GPU
+""""""""""""
+
+If the MBX library was built for NVIDIA GPUs (MBX-GPU, configured with
+``--enable-cuda --enable-mpi``), this pair style computes the energy, the
+forces and the virial on the GPU.  No other LAMMPS package or command
+line flag is needed; the time integration stays on the CPU.
+
+The GPU is used if all of the following is true:
+
+* LAMMPS runs with **one MPI rank**. MBX then computes the complete box in
+  one call, without ghost atoms. Set ``OMP_NUM_THREADS`` to a few threads
+  (e.g. 4) for the work that remains on the CPU.
+* there are no external charges (`dp1`) and no classical force field
+  monomers (`ff_mons` in the JSON file)
+* the JSON file has ``"dipole_method" : "cg"`` or no such entry
+
+The *gpu* keyword of the pair_coeff command chooses what happens:
+
+* *auto* = use the GPU if possible, else run on the CPU and print a warning
+* *on* = use the GPU, stop with an error if that is not possible
+* *off* = run on the CPU
+
+.. code-block:: LAMMPS
+
+    pair_coeff      * * 1 h2o 1 2 2 json mbx.json gpu on
+
+The line ``[MBX] Running on the GPU`` in the logfile confirms the use of
+the GPU. After a simulation part has run on the CPU, the GPU stays switched
+off until LAMMPS ends, also after a :doc:`clear <clear>` command.
 
 
 Restrictions
