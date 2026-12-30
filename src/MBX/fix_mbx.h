@@ -83,8 +83,8 @@ class FixMBX : public Fix {
   // the box (no ghosts) replaces the two systems below.  It is kept between neighbor list builds.
 
   enum { GPU_OFF, GPU_AUTO, GPU_ON };
-  int gpu_mode;      // keyword gpu
-  bool whole_box;    // true if this way is used
+  int gpu_mode;                        // keyword gpu: GPU_OFF (default), GPU_AUTO or GPU_ON
+  bool whole_box;                      // true if this way is used
   std::vector<tagint> whole_anchor;    // tag of the first atom of each molecule, ascending
   std::vector<int> whole_mtype;        // type of each molecule, same order
   double whole_cell[6];                // xprd, yprd, zprd, xy, xz, yz the MBX system has now
