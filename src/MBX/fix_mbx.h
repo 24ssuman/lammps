@@ -22,8 +22,6 @@ FixStyle(MBX, FixMBX)
 
 #include "fix.h"
 
-#include <vector>
-
 namespace LAMMPS_NS {
 
 class FixMBX : public Fix {

@@ -180,6 +180,8 @@ ensuring that the settings are being correctly applied.
 Use of a GPU
 """"""""""""
 
+.. versionadded:: TBD
+
 If the MBX library was built for NVIDIA GPUs (MBX-GPU, configured with
 ``--enable-cuda --enable-mpi``), this pair style computes the energy, the
 forces and the virial on the GPU.  No other LAMMPS package or command
