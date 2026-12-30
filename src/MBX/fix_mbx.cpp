@@ -308,7 +308,7 @@ FixMBX::FixMBX(LAMMPS *lmp, int narg, char **arg) : Fix(lmp, narg, arg)
 
   me = comm->me;
   nprocs = comm->nprocs;
-  gpu_mode = GPU_AUTO;
+  gpu_mode = GPU_OFF;
   whole_box = false;
   mbx_impl = new MBXImpl;    //PImpl idiom to hide MBX implementation details
 
@@ -1349,6 +1349,9 @@ void FixMBX::mbx_init_whole()
   delete mbx_impl->ptr_mbx;
   mbx_impl->ptr_mbx = new bblock::System();
   auto *const mbx = mbx_impl->ptr_mbx;
+#if MBX_HAS_GPU_CONTROL >= 2
+  mbx->SetOneRank();    // a grid for the PME in the JSON file is allowed without SetMPI()
+#endif
 
   double **x = atom->x;
   double ximage[3];
@@ -1426,15 +1429,6 @@ void FixMBX::mbx_update_xyz_whole()
 
   auto *const mbx = mbx_impl->ptr_mbx;
 
-  if (!domain->nonperiodic) {
-    const double cell[6] = {domain->xprd, domain->yprd, domain->zprd,
-                            domain->xy,   domain->xz,   domain->yz};
-    if (!std::equal(cell, cell + 6, whole_cell)) {
-      std::copy(cell, cell + 6, whole_cell);
-      mbx->SetPBC({cell[0], 0.0, 0.0, cell[3], cell[1], 0.0, cell[4], cell[5], cell[2]});
-    }
-  }
-
   double **x = atom->x;
   std::vector<double> xyz(3 * (size_t) mbx_num_atoms);
   double xu[3], ximage[3];
@@ -1452,7 +1446,26 @@ void FixMBX::mbx_update_xyz_whole()
     }
   }
 
-  mbx->SetRealXyz(xyz);
+  bool new_box = false;
+  if (!domain->nonperiodic) {
+    const double cell[6] = {domain->xprd, domain->yprd, domain->zprd,
+                            domain->xy,   domain->xz,   domain->yz};
+    new_box = !std::equal(cell, cell + 6, whole_cell);
+    std::copy(cell, cell + 6, whole_cell);
+  }
+
+  if (new_box) {
+    const double *const c = whole_cell;
+    const std::vector<double> box = {c[0], 0.0, 0.0, c[3], c[1], 0.0, c[4], c[5], c[2]};
+#if MBX_HAS_GPU_CONTROL >= 2
+    mbx->SetRealXyzAndBox(xyz, box);
+#else
+    mbx->SetPBC(box);
+    mbx->SetRealXyz(xyz);
+#endif
+  } else {
+    mbx->SetRealXyz(xyz);
+  }
 
   mbxt_stop(MBXT_LABELS::UPDATE_XYZ);
 }

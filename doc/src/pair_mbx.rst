@@ -120,7 +120,7 @@ to specify the mapping of LAMMPS atom IDs to MBX monomers. The syntax is as foll
 * atom mapping = list of LAMMPS atom IDs that correspond to the atoms in the monomer
 * *json* arg = specifies the name of the MBX json configuration file, such as mbx.json
 * print/settings = optionally print MBX settings to logfile
-* gpu value = *auto* or *on* or *off* (optional, default *auto*), see "Use of a GPU" below
+* gpu value = *auto* or *on* or *off* (optional, default *off*), see "Use of a GPU" below
 
 
 The *num_mon_types* argument specifies the number of different MB-nrg
@@ -185,7 +185,8 @@ If the MBX library was built for NVIDIA GPUs (MBX-GPU, configured with
 forces and the virial on the GPU.  No other LAMMPS package or command
 line flag is needed; the time integration stays on the CPU.
 
-The GPU is used if all of the following is true:
+Without the keyword *gpu* the pair style runs on the CPU. With *gpu on* it
+runs on the GPU, if all of the following is true:
 
 * LAMMPS runs with **one MPI rank**. MBX then computes the complete box in
   one call, without ghost atoms. Set ``OMP_NUM_THREADS`` to a few threads
@@ -196,9 +197,9 @@ The GPU is used if all of the following is true:
 
 The *gpu* keyword of the pair_coeff command chooses what happens:
 
-* *auto* = use the GPU if possible, else run on the CPU and print a warning
+* *off* = run on the CPU (default)
 * *on* = use the GPU, stop with an error if that is not possible
-* *off* = run on the CPU
+* *auto* = use the GPU if possible, else run on the CPU and print a warning
 
 .. code-block:: LAMMPS
 
