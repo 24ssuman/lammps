@@ -204,6 +204,10 @@ The *gpu* keyword of the pair_coeff command chooses what happens:
 
     pair_coeff      * * 1 h2o 1 2 2 json mbx.json gpu on
 
+Systems with other monomers than water run with the same command, but MBX
+computes most of their polynomials on the CPU. Give such a run all cores
+through ``OMP_NUM_THREADS``.
+
 The line ``[MBX] Running on the GPU`` in the logfile confirms the use of
 the GPU. After a simulation part has run on the CPU, the GPU stays switched
 off until LAMMPS ends, also after a :doc:`clear <clear>` command.
