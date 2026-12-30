@@ -87,6 +87,7 @@ class FixMBX : public Fix {
   bool whole_box;                      // true if this way is used
   std::vector<tagint> whole_anchor;    // tag of the first atom of each molecule, ascending
   std::vector<int> whole_mtype;        // type of each molecule, same order
+  int whole_nonperiodic;               // domain->nonperiodic of that system
   double whole_cell[6];                // xprd, yprd, zprd, xy, xz, yz the MBX system has now
 
   int mbx_num_atoms, mbx_num_ext;
@@ -167,6 +168,7 @@ class FixMBX : public Fix {
   void mbx_update_xyz_local();
 
   void choose_device();
+  int ask_gpu(std::string &);
   void mbx_init_whole();
   void mbx_update_xyz_whole();
 

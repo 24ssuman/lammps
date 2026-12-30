@@ -62,8 +62,24 @@ using namespace LAMMPS_NS;
 using namespace FixConst;
 
 namespace {
-
 constexpr double MBX_CUTOFF_TOL = 1e-9;
+
+// make sure cutoffs are consistent
+
+void check_cutoffs(bblock::System &mbx, double cut_global, LAMMPS_NS::Error *error)
+{
+  const double cut = mbx.GetRealspaceCutoff();
+  if ((cut - cut_global) * (cut - cut_global) > MBX_CUTOFF_TOL)
+    error->one(FLERR, "[MBX] cutoff not consistent with LAMMPS");
+
+  const double body[3] = {mbx.Get2bCutoff(), mbx.Get3bCutoff(), mbx.Get4bCutoff()};
+  for (int i = 0; i < 3; ++i)
+    if (body[i] > cut)
+      error->one(FLERR,
+                 "[MBX] {}-body PIP cutoff must be less than or equal to realspace cutoff. (This "
+                 "may be changed in a future release.)",
+                 i + 2);
+}
 // NOLINTBEGIN
 std::string cite_pair_mbx =
     std::string(
@@ -310,6 +326,7 @@ FixMBX::FixMBX(LAMMPS *lmp, int narg, char **arg) : Fix(lmp, narg, arg)
   nprocs = comm->nprocs;
   gpu_mode = GPU_OFF;
   whole_box = false;
+  whole_nonperiodic = 0;
   mbx_impl = new MBXImpl;    //PImpl idiom to hide MBX implementation details
 
   // validate input arguments
@@ -622,60 +639,89 @@ void FixMBX::init()
 
 /* ---------------------------------------------------------------------- */
 
-// Decide between the GPU and the CPU, before the first MBX system is made.
-// The GPU code of MBX computes a complete box in one call and has no version for ghost molecules or
-// for external charges (dp1).  Everything else runs on the CPU as with an MBX library without GPU.
+/* ----------------------------------------------------------------------
+   Decide between the GPU and the CPU, before the first MBX system is made.
+   The GPU code of MBX computes a complete box in one call and has no version
+   for ghost molecules.  Everything else runs on the CPU, as with an MBX
+   library without GPU.
+------------------------------------------------------------------------- */
 
 void FixMBX::choose_device()
 {
-  std::string reason;
+#if MBX_HAS_GPU_CONTROL >= 3
+  std::string reason, other;
 
-#ifdef MBX_HAS_GPU_CONTROL
   if (gpu_mode == GPU_OFF) {
-    bblock::System::GpuDisable();
+    if (!bblock::System::GpuUse(false, reason))
+      error->all(FLERR, "[MBX] gpu off is not possible: {}", reason);
     return;
   }
 
-  if (nprocs > 1) {
+  // how = 0: not on the GPU, 1: molecule by molecule, slower than several CPU cores, 2: whole box
+
+  int how = 0;
+  if (nprocs > 1)
     reason = "the GPU is used with one MPI rank only";
-  } else {
-    for (int i = 0; i < num_mol_types; ++i)
-      if (strcmp(mol_names[i], "dp1") == 0) reason = "external charges (dp1) have no GPU code";
+  else if (bblock::System::GpuUse(true, reason))
+    how = ask_gpu(reason);
 
-    if (use_json) {
-      auto j = nlohmann::json::parse(json_settings.c_str(), nullptr, false);
-      if (j.is_object() && j.contains("MBX") && j["MBX"].is_object()) {
-        const auto &m = j["MBX"];
-        if (m.contains("dipole_method") && m["dipole_method"] != "cg")
-          reason = "the GPU needs \"dipole_method\": \"cg\" in the MBX json file";
-        if (m.contains("ff_mons") && !m["ff_mons"].empty())
-          reason = "classical force field monomers (ff_mons) have no GPU code";
-      }
-    }
-  }
-
-  // ask on one rank only, since the question starts the GPU
-
-  int active = 0;
-  if (me == 0) active = bblock::System::GpuActive() ? 1 : 0;
-  MPI_Bcast(&active, 1, MPI_INT, 0, world);
-
-  if (!active)
-    reason = "MBX was built without --enable-cuda, finds no GPU, or MBX_DEVICE is cpu";
-  else if (reason.empty())
-    whole_box = true;
+  whole_box = (how == 2) || (how == 1 && gpu_mode == GPU_ON);
 
   if (!whole_box) {
-    bblock::System::GpuDisable();
     if (gpu_mode == GPU_ON) error->all(FLERR, "[MBX] gpu on is not possible: {}", reason);
-    if (active && me == 0) error->warning(FLERR, "[MBX] Running on the CPU: {}", reason);
+    if (!bblock::System::GpuUse(false, other))
+      error->all(FLERR, "[MBX] Neither GPU nor CPU can be used: {}; {}", reason, other);
+    if (me == 0) error->warning(FLERR, "[MBX] Running on the CPU: {}", reason);
   }
+#elif defined(MBX_HAS_GPU_CONTROL)
+#error "This version of MBX-GPU is too old for the MBX package, please update it"
 #else
   if (gpu_mode == GPU_ON)
     error->all(FLERR, "[MBX] gpu on is not possible: this MBX library has no GPU version");
 #endif
 
   if (whole_box) utils::logmesg(lmp, "[MBX] Running on the GPU\n");
+}
+
+/* ----------------------------------------------------------------------
+   GPU: ask MBX with a small system, one molecule of each type and the
+   settings of this run.  MBX answers for molecule types and settings, the
+   coordinates do not matter.  Return values as in choose_device().
+------------------------------------------------------------------------- */
+
+int FixMBX::ask_gpu(std::string &reason)
+{
+#if MBX_HAS_GPU_CONTROL >= 3
+  try {
+    bblock::System mbx;
+    mbx.SetOneRank();
+    for (int i = 0; i < num_mol_types; ++i) {
+      bool is_ext = false;
+      const int na = get_num_atoms_per_monomer(mol_names[i], is_ext);
+      if (is_ext) {
+        reason = "external charges (dp1) have no GPU code";
+        return 0;
+      }
+      std::vector<double> xyz;
+      for (int j = 0; j < na; ++j) {
+        const double corner[3] = {30.0 * i + (j & 1), 0.5 * (j & 2), 0.25 * (j & 4)};
+        xyz.insert(xyz.end(), corner, corner + 3);
+      }
+      std::vector<std::string> names;
+      add_monomer_atom_types(mol_names[i], names);
+      mbx.AddMonomer(xyz, names, mol_names[i], 1, i + 1);
+      mbx.AddMolecule({(size_t) i});
+    }
+    if (use_json)
+      mbx.SetUpFromJson(json_settings);
+    else
+      mbx.SetUpFromJson();
+    return mbx.GpuCanRun(reason);
+  } catch (const std::exception &e) {
+    reason = e.what();    // MBX refuses the system
+  }
+#endif
+  return 0;
 }
 
 /* ---------------------------------------------------------------------- */
@@ -1242,27 +1288,7 @@ void FixMBX::mbx_init()
 
   if (use_json) {
     mbx_impl->ptr_mbx->SetUpFromJson(json_settings);
-
-    // make sure cutoffs are consistent
-
-    double mbx_cut = mbx_impl->ptr_mbx->GetRealspaceCutoff();
-    double diff_sq = (mbx_cut - pair_mbx->cut_global) * (mbx_cut - pair_mbx->cut_global);
-    if (diff_sq > MBX_CUTOFF_TOL) error->one(FLERR, "[MBX] cutoff not consistent with LAMMPS");
-    double mbx_2b_cut = mbx_impl->ptr_mbx->Get2bCutoff();
-    if (mbx_2b_cut > mbx_cut)
-      error->one(FLERR,
-                 "[MBX] 2-body PIP cutoff must be less than or equal to realspace cutoff. (This "
-                 "may be changed in a future release.)");
-    double mbx_3b_cut = mbx_impl->ptr_mbx->Get3bCutoff();
-    if (mbx_3b_cut > mbx_cut)
-      error->one(FLERR,
-                 "[MBX] 3-body PIP cutoff must be less than or equal to realspace cutoff. (This "
-                 "may be changed in a future release.)");
-    double mbx_4b_cut = mbx_impl->ptr_mbx->Get4bCutoff();
-    if (mbx_4b_cut > mbx_cut)
-      error->one(FLERR,
-                 "[MBX] 4-body PIP cutoff must be less than or equal to realspace cutoff. (This "
-                 "may be changed in a future release.)");
+    check_cutoffs(*mbx_impl->ptr_mbx, pair_mbx->cut_global, error);
   } else {
     mbx_impl->ptr_mbx->SetRealspaceCutoff(pair_mbx->cut_global);
     mbx_impl->ptr_mbx->SetUpFromJson();
@@ -1329,7 +1355,8 @@ void FixMBX::mbx_init_whole()
   if (natoms != nlocal)
     error->all(FLERR, "[MBX] {} of {} atoms belong to complete molecules", natoms, nlocal);
 
-  bool same = mbx_impl->ptr_mbx && mols.size() == whole_anchor.size();
+  bool same = mbx_impl->ptr_mbx && mols.size() == whole_anchor.size() &&
+      whole_nonperiodic == domain->nonperiodic;
   for (size_t m = 0; same && m < mols.size(); ++m)
     same = mols[m].first == whole_anchor[m] && mols[m].second == whole_mtype[m];
 
@@ -1338,6 +1365,7 @@ void FixMBX::mbx_init_whole()
     return;
   }
 
+  whole_nonperiodic = domain->nonperiodic;
   whole_anchor.clear();
   whole_mtype.clear();
   for (const auto &m : mols) {
@@ -1349,7 +1377,7 @@ void FixMBX::mbx_init_whole()
   delete mbx_impl->ptr_mbx;
   mbx_impl->ptr_mbx = new bblock::System();
   auto *const mbx = mbx_impl->ptr_mbx;
-#if MBX_HAS_GPU_CONTROL >= 2
+#if MBX_HAS_GPU_CONTROL >= 3
   mbx->SetOneRank();    // a grid for the PME in the JSON file is allowed without SetMPI()
 #endif
 
@@ -1375,8 +1403,7 @@ void FixMBX::mbx_init_whole()
 
   if (use_json) {
     mbx->SetUpFromJson(json_settings);
-    if (fabs(mbx->GetRealspaceCutoff() - pair_mbx->cut_global) > 1.0e-4)
-      error->all(FLERR, "[MBX] cutoff not consistent with LAMMPS");
+    check_cutoffs(*mbx, pair_mbx->cut_global, error);
   } else {
     mbx->SetRealspaceCutoff(pair_mbx->cut_global);
     mbx->SetUpFromJson();
@@ -1457,11 +1484,8 @@ void FixMBX::mbx_update_xyz_whole()
   if (new_box) {
     const double *const c = whole_cell;
     const std::vector<double> box = {c[0], 0.0, 0.0, c[3], c[1], 0.0, c[4], c[5], c[2]};
-#if MBX_HAS_GPU_CONTROL >= 2
+#if MBX_HAS_GPU_CONTROL >= 3
     mbx->SetRealXyzAndBox(xyz, box);
-#else
-    mbx->SetPBC(box);
-    mbx->SetRealXyz(xyz);
 #endif
   } else {
     mbx->SetRealXyz(xyz);
@@ -1612,27 +1636,7 @@ void FixMBX::mbx_init_local()
 
   if (use_json) {
     mbx_impl->ptr_mbx_local->SetUpFromJson(json_settings);
-
-    // make sure cutoffs are consistent
-
-    double mbx_cut = mbx_impl->ptr_mbx_local->GetRealspaceCutoff();
-    double diff_sq = (mbx_cut - pair_mbx->cut_global) * (mbx_cut - pair_mbx->cut_global);
-    if (diff_sq > MBX_CUTOFF_TOL) error->one(FLERR, "[MBX] cutoff not consistent with LAMMPS");
-    double mbx_2b_cut = mbx_impl->ptr_mbx_local->Get2bCutoff();
-    if (mbx_2b_cut > mbx_cut)
-      error->one(FLERR,
-                 "[MBX] 2-body PIP cutoff must be less than or equal to realspace cutoff. (This "
-                 "may be changed in a future release.)");
-    double mbx_3b_cut = mbx_impl->ptr_mbx_local->Get3bCutoff();
-    if (mbx_3b_cut > mbx_cut)
-      error->one(FLERR,
-                 "[MBX] 3-body PIP cutoff must be less than or equal to realspace cutoff. (This "
-                 "may be changed in a future release.)");
-    double mbx_4b_cut = mbx_impl->ptr_mbx_local->Get4bCutoff();
-    if (mbx_4b_cut > mbx_cut)
-      error->one(FLERR,
-                 "[MBX] 4-body PIP cutoff must be less than or equal to realspace cutoff. (This "
-                 "may be changed in a future release.)");
+    check_cutoffs(*mbx_impl->ptr_mbx_local, pair_mbx->cut_global, error);
   } else {
     mbx_impl->ptr_mbx_local->SetRealspaceCutoff(pair_mbx->cut_global);
     mbx_impl->ptr_mbx_local->SetUpFromJson();

@@ -193,27 +193,32 @@ runs on the GPU, if all of the following is true:
 * LAMMPS runs with **one MPI rank**. MBX then computes the complete box in
   one call, without ghost atoms. Set ``OMP_NUM_THREADS`` to a few threads
   (e.g. 4) for the work that remains on the CPU.
-* there are no external charges (`dp1`) and no classical force field
-  monomers (`ff_mons` in the JSON file)
-* the JSON file has ``"dipole_method" : "cg"`` or no such entry
+* the MBX library has GPU code for the monomers and the settings of the run.
+  There is none for external charges (`dp1`), classical force field monomers
+  (`ff_mons` in the JSON file), the 4-body term, Buckingham and Lennard-Jones
+  pairs and ``"dipole_method" : "aspc"``.
 
 The *gpu* keyword of the pair_coeff command chooses what happens:
 
 * *off* = run on the CPU (default)
 * *on* = use the GPU, stop with an error if that is not possible
-* *auto* = use the GPU if possible, else run on the CPU and print a warning
+* *auto* = use the GPU if MBX can compute the whole box in one call, that is
+  for water (`h2o` or `h2o_pifs`), else run on the CPU. A warning gives the
+  reason.
 
 .. code-block:: LAMMPS
 
     pair_coeff      * * 1 h2o 1 2 2 json mbx.json gpu on
 
-Systems with other monomers than water run with the same command, but MBX
+Systems with other monomers than water run with *gpu on*, but MBX
 computes most of their polynomials on the CPU. Give such a run all cores
-through ``OMP_NUM_THREADS``.
+through ``OMP_NUM_THREADS`` and compare its speed with that of several MPI
+ranks on the CPU.
 
 The line ``[MBX] Running on the GPU`` in the logfile confirms the use of
-the GPU. After a simulation part has run on the CPU, the GPU stays switched
-off until LAMMPS ends, also after a :doc:`clear <clear>` command.
+the GPU. All simulations of one LAMMPS process that exist at the same time
+must use the same device. After a :doc:`clear <clear>` command, or with a
+new pair_coeff command, the choice is free again.
 
 
 Restrictions

@@ -80,6 +80,15 @@ class System {
   double DispersionPMElocal(bool do_grads, bool use_ghost = 0);
   double Buckingham(bool do_grads, bool use_ghost = 0);
   double LennardJones(bool do_grads, bool use_ghost = 0);
+
+// members of the version for GPUs, so that this part of the package is compiled, too
+#define MBX_HAS_GPU_CONTROL 3
+  static bool GpuUse(bool use_gpu, std::string &why);
+  int GpuCanRun(std::string &why);
+  void SetOneRank();
+  void SetRealXyzAndBox(const std::vector<double> &xyz, const std::vector<double> &box);
+  double Energy(bool do_grads);
+  std::vector<double> GetEnergyTerms();
 };
 }    // namespace bblock
 

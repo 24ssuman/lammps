@@ -57,4 +57,15 @@ double System::Dispersion(bool, bool) { return 0.0; }
 double System::DispersionPMElocal(bool, bool) { return 0.0; }
 double System::Buckingham(bool, bool) { return 0.0; }
 double System::LennardJones(bool, bool) { return 0.0; }
+
+bool System::GpuUse(bool use_gpu, std::string &why)
+{
+  if (use_gpu) why = "this is a stand-in for MBX";
+  return !use_gpu;
+}
+int System::GpuCanRun(std::string &) { return 0; }
+void System::SetOneRank() {}
+void System::SetRealXyzAndBox(const std::vector<double> &, const std::vector<double> &) {}
+double System::Energy(bool) { return 0.0; }
+std::vector<double> System::GetEnergyTerms() { return std::vector<double>(8, 0.0); }
 }    // namespace bblock
