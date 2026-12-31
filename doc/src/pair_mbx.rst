@@ -191,8 +191,8 @@ Without the keyword *gpu* the pair style runs on the CPU. With *gpu on* it
 runs on the GPU, if all of the following is true:
 
 * LAMMPS runs with **one MPI rank**. MBX then computes the complete box in
-  one call, without ghost atoms. Set ``OMP_NUM_THREADS`` to a few threads
-  (e.g. 4) for the work that remains on the CPU.
+  one call, without ghost atoms. For water ``OMP_NUM_THREADS=1`` is enough,
+  because all terms are computed on the GPU.
 * a periodic box is at least twice the cutoff wide in each direction. The
   run stops if the box becomes narrower.
 * the MBX library has GPU code for the monomers and the settings of the run.
