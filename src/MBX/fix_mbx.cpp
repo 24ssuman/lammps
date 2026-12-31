@@ -1032,10 +1032,12 @@ void FixMBX::mbx_get_dipoles_local()
   // conversion factor for e*Anstrom --> Debye
   // const double qe_Debye = 1.0 / 0.2081943;
 
-  // zero dipole array
+  // zero dipole array; with the whole box mbx_index_whole() does it, as only the
+  // rows of the first atoms of the molecules are written until their order changes
 
-  for (int i = 0; i < atom->nmax; ++i)
-    for (int j = 0; j < 9; ++j) mbx_dip[i][j] = 0.0;
+  if (!whole_box)
+    for (int i = 0; i < atom->nmax; ++i)
+      for (int j = 0; j < 9; ++j) mbx_dip[i][j] = 0.0;
 
   {
     std::vector<double> mu_perm;
@@ -1046,7 +1048,7 @@ void FixMBX::mbx_get_dipoles_local()
       mbx_impl->ptr_mbx->GetMolecularDipoles(mu_perm, mu_ind);
 
       for (size_t m = 0; m < whole_anchor.size(); ++m) {
-        double *const d = mbx_dip[atom->map(whole_anchor[m])];
+        double *const d = mbx_dip[whole_local[whole_first[m]]];
         for (int k = 0; k < 3; ++k) {
           d[k] = mu_perm[3 * m + k];
           d[3 + k] = mu_ind[3 * m + k];
@@ -1536,7 +1538,8 @@ void FixMBX::mbx_update_xyz_whole()
 
 /* ----------------------------------------------------------------------
    Local indices of the atoms of all molecules, in the order of MBX. They
-   hold until LAMMPS sorts or exchanges its atoms.
+   hold until LAMMPS sorts or exchanges its atoms. The table of the dipoles
+   starts again from zero, as other rows belong to the molecules now.
 ------------------------------------------------------------------------- */
 
 void FixMBX::mbx_index_whole()
@@ -1550,6 +1553,10 @@ void FixMBX::mbx_index_whole()
                    whole_anchor[m] + (n - whole_first[m]));
       whole_local[n] = i;
     }
+
+  if (print_dipoles)
+    for (int i = 0; i < atom->nmax; ++i)
+      for (int j = 0; j < 9; ++j) mbx_dip[i][j] = 0.0;
 }
 
 /* ----------------------------------------------------------------------
