@@ -705,9 +705,10 @@ bool FixMBX::box_too_narrow() const
 }
 
 /* ----------------------------------------------------------------------
-   GPU: ask MBX with a small system, one molecule of each type and the
-   settings of this run.  MBX answers for molecule types and settings, the
-   coordinates do not matter.  Return values as in choose_device().
+   GPU: ask MBX with a small system, one molecule of each type, one external
+   charge if there are dp1 atoms, and the settings of this run.  MBX answers
+   for molecule types and settings, the coordinates do not matter.
+   Return values as in choose_device().
 ------------------------------------------------------------------------- */
 
 int FixMBX::ask_gpu(std::string &reason)
@@ -716,12 +717,20 @@ int FixMBX::ask_gpu(std::string &reason)
   try {
     bblock::System mbx;
     mbx.SetOneRank();
+    size_t nmol = 0;
+    std::vector<double> xyz_ext, chg_ext;
     for (int i = 0; i < num_mol_types; ++i) {
       bool is_ext = false;
       const int na = get_num_atoms_per_monomer(mol_names[i], is_ext);
       if (is_ext) {
-        reason = "external charges (dp1) have no GPU code";
+#if MBX_HAS_GPU_CONTROL >= 4
+        xyz_ext.insert(xyz_ext.end(), {30.0 * i, 0.0, 0.0});
+        chg_ext.push_back(1.0);
+        continue;
+#else
+        reason = "this version of MBX has no GPU code for external charges (dp1)";
         return 0;
+#endif
       }
       std::vector<double> xyz;
       for (int j = 0; j < na; ++j) {
@@ -731,12 +740,17 @@ int FixMBX::ask_gpu(std::string &reason)
       std::vector<std::string> names;
       add_monomer_atom_types(mol_names[i], names);
       mbx.AddMonomer(xyz, names, mol_names[i], 1, i + 1);
-      mbx.AddMolecule({(size_t) i});
+      mbx.AddMolecule({nmol++});
+    }
+    if (nmol == 0) {
+      reason = "there are external charges (dp1) only";
+      return 0;
     }
     if (use_json)
       mbx.SetUpFromJson(json_settings);
     else
       mbx.SetUpFromJson();
+    if (!chg_ext.empty()) mbx.SetExternalChargesAndPositions(chg_ext, xyz_ext);
     return mbx.GpuCanRun(reason);
   } catch (const std::exception &e) {
     reason = e.what();    // MBX refuses the system

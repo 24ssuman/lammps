@@ -196,9 +196,10 @@ runs on the GPU, if all of the following is true:
 * a periodic box is at least twice the cutoff wide in each direction. The
   run stops if the box becomes narrower.
 * the MBX library has GPU code for the monomers and the settings of the run.
-  There is none for external charges (`dp1`), classical force field monomers
-  (`ff_mons` in the JSON file), the 4-body term, Buckingham and Lennard-Jones
-  pairs and ``"dipole_method" : "aspc"``.
+  There is none for classical force field monomers (`ff_mons` in the JSON
+  file), the 4-body term, Buckingham and Lennard-Jones pairs and
+  ``"dipole_method" : "aspc"``. External charges (`dp1`) need a recent
+  version of MBX-GPU; with an older one the run stops with a message.
 
 The *gpu* keyword of the pair_coeff command chooses what happens:
 
