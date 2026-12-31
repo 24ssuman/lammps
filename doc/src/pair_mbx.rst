@@ -232,9 +232,12 @@ this is 80:
     "grid_fftdim_elec" : [80, 80, 80],
     "grid_fftdim_disp" : [80, 80, 80]
 
-A fixed grid does not follow the box. If the box can grow during the run,
-choose the grid for the largest box that you expect. Compare the speed
-with and without these keys in a short run.
+This helps most at constant pressure with an MBX library in double
+precision. If the default length has only small factors already, or if the
+MBX library was built in mixed precision, a larger grid can also be slower,
+so compare the speed with and without these keys in a short run. A fixed
+grid does not follow the box: if the box can grow during the run, choose
+the grid for the largest box that you expect.
 
 The line ``[MBX] Running on the GPU`` in the logfile confirms the use of
 the GPU. All simulations of one LAMMPS process that exist at the same time
