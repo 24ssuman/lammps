@@ -217,6 +217,25 @@ computes most of their polynomials on the CPU. Give such a run all cores
 through ``OMP_NUM_THREADS`` and compare its speed with that of several MPI
 ranks on the CPU.
 
+The grids of the particle-mesh Ewald sums can change the speed. By default
+MBX derives them from the box length and ``grid_density_elec`` and
+``grid_density_disp`` in the JSON file, so a grid length may contain a
+factor of 7, 11 or 13, which is slow on a GPU, and it may change during a
+run at constant pressure. The keys ``grid_fftdim_elec`` and
+``grid_fftdim_disp`` fix the grids instead. A good choice is the next
+length above grid density times box length that has no other factors than
+2, 3 and 5. For a cubic box of 31.1 Angstrom and a grid density of 2.5
+this is 80:
+
+.. code-block:: json
+
+    "grid_fftdim_elec" : [80, 80, 80],
+    "grid_fftdim_disp" : [80, 80, 80]
+
+A fixed grid does not follow the box. If the box can grow during the run,
+choose the grid for the largest box that you expect. Compare the speed
+with and without these keys in a short run.
+
 The line ``[MBX] Running on the GPU`` in the logfile confirms the use of
 the GPU. All simulations of one LAMMPS process that exist at the same time
 must use the same device. After a :doc:`clear <clear>` command, or with a
