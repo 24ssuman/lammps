@@ -239,6 +239,20 @@ so compare the speed with and without these keys in a short run. A fixed
 grid does not follow the box: if the box can grow during the run, choose
 the grid for the largest box that you expect.
 
+Several replicas can share one GPU, for example the beads of a
+path-integral simulation with :doc:`fix pimd/langevin <fix_pimd>`. Start
+LAMMPS with one MPI rank for each replica through the :ref:`-partition
+<partition>` command-line switch and use *gpu on*:
+
+.. code-block:: bash
+
+    mpirun -np 8 lmp -partition 8x1 -in in.pimd
+
+Each replica holds its own copy of the system on the GPU (about 270 MB for
+256 water molecules in double precision). The replicas take turns on the
+GPU, so the time for a step grows at least in proportion to their number.
+Give each replica a CPU core of its own.
+
 The line ``[MBX] Running on the GPU`` in the logfile confirms the use of
 the GPU. All simulations of one LAMMPS process that exist at the same time
 must use the same device. After a :doc:`clear <clear>` command, or with a
