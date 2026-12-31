@@ -1382,6 +1382,7 @@ void FixMBX::mbx_init_whole()
     same = mols[m].first == whole_anchor[m] && mols[m].second == whole_mtype[m];
 
   if (same) {
+    mbx_index_whole();
     mbxt_stop(MBXT_LABELS::INIT);
     return;
   }
@@ -1394,6 +1395,11 @@ void FixMBX::mbx_init_whole()
     whole_mtype.push_back(m.second);
   }
   mbx_num_atoms = (int) natoms;
+
+  whole_first.assign(1, 0);
+  for (const int t : whole_mtype)
+    whole_first.push_back(whole_first.back() + get_num_atoms_per_monomer(mol_names[t], is_ext));
+  mbx_index_whole();
 
   delete mbx_impl->ptr_mbx;
   mbx_impl->ptr_mbx = new bblock::System();
@@ -1477,19 +1483,30 @@ void FixMBX::mbx_update_xyz_whole()
 
   auto *const mbx = mbx_impl->ptr_mbx;
 
+  // new indices if the atoms were put in another order without a call to post_neighbor()
+
+  const tagint *const tag = atom->tag;
+  bool current = true;
+  for (size_t m = 0; current && m < whole_anchor.size(); ++m)
+    for (int n = whole_first[m]; n < whole_first[m + 1]; ++n)
+      if (whole_local[n] >= atom->nlocal ||
+          tag[whole_local[n]] != whole_anchor[m] + (n - whole_first[m]))
+        current = false;
+  if (!current) mbx_index_whole();
+
   double **x = atom->x;
   std::vector<double> xyz(3 * (size_t) mbx_num_atoms);
   double xu[3], ximage[3];
-  bool is_ext = false;
   size_t n = 0;
 
   for (size_t m = 0; m < whole_anchor.size(); ++m) {
-    const int na = get_num_atoms_per_monomer(mol_names[whole_mtype[m]], is_ext);
-    const int i = atom->map(whole_anchor[m]);
+    const int *const local = &whole_local[whole_first[m]];
+    const int na = whole_first[m + 1] - whole_first[m];
+    const int i = local[0];
     domain->unmap(x[i], atom->image[i], xu);
     for (int k = 0; k < 3; ++k) xyz[n++] = xu[k] - domain->boxlo[k];
     for (int j = 1; j < na; ++j) {
-      domain->closest_image(x[i], x[atom->map(whole_anchor[m] + j)], ximage);
+      domain->closest_image(x[i], x[local[j]], ximage);
       for (int k = 0; k < 3; ++k) xyz[n++] = ximage[k] + (xu[k] - x[i][k]) - domain->boxlo[k];
     }
   }
@@ -1511,10 +1528,28 @@ void FixMBX::mbx_update_xyz_whole()
     mbx->SetRealXyzAndBox(xyz, box);
 #endif
   } else {
-    mbx->SetRealXyz(xyz);
+    mbx->SetRealXyz(std::move(xyz));
   }
 
   mbxt_stop(MBXT_LABELS::UPDATE_XYZ);
+}
+
+/* ----------------------------------------------------------------------
+   Local indices of the atoms of all molecules, in the order of MBX. They
+   hold until LAMMPS sorts or exchanges its atoms.
+------------------------------------------------------------------------- */
+
+void FixMBX::mbx_index_whole()
+{
+  whole_local.resize(whole_first.back());
+  for (size_t m = 0; m < whole_anchor.size(); ++m)
+    for (int n = whole_first[m]; n < whole_first[m + 1]; ++n) {
+      const int i = atom->map(whole_anchor[m] + (n - whole_first[m]));
+      if (i < 0 || i >= atom->nlocal)
+        error->one(FLERR, "[MBX] Atom {} of a molecule is missing",
+                   whole_anchor[m] + (n - whole_first[m]));
+      whole_local[n] = i;
+    }
 }
 
 /* ----------------------------------------------------------------------

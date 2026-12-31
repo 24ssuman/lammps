@@ -87,6 +87,8 @@ class FixMBX : public Fix {
   bool whole_box;                      // true if this way is used
   std::vector<tagint> whole_anchor;    // tag of the first atom of each molecule, ascending
   std::vector<int> whole_mtype;        // type of each molecule, same order
+  std::vector<int> whole_first;        // atoms of molecule m: whole_first[m] to whole_first[m + 1] - 1
+  std::vector<int> whole_local;        // local index of each atom, molecule by molecule
   int whole_nonperiodic;               // domain->nonperiodic of that system
   double whole_cell[6];                // xprd, yprd, zprd, xy, xz, yz the MBX system has now
 
@@ -172,6 +174,7 @@ class FixMBX : public Fix {
   bool box_too_narrow() const;
   void mbx_init_whole();
   void mbx_update_xyz_whole();
+  void mbx_index_whole();
 
   void mbx_fill_system_information_from_atom();
 

@@ -247,16 +247,9 @@ void PairMBX::compute_whole()
 
   const std::vector<double> grads = mbx->GetRealGrads();
   double **f = atom->f;
-  bool is_ext = false;
-  size_t n = 0;
-  for (size_t m = 0; m < fix_MBX->whole_anchor.size(); ++m) {
-    const int na =
-        fix_MBX->get_num_atoms_per_monomer(fix_MBX->mol_names[fix_MBX->whole_mtype[m]], is_ext);
-    for (int j = 0; j < na; ++j) {
-      double *const fi = f[atom->map(fix_MBX->whole_anchor[m] + j)];
-      for (int k = 0; k < 3; ++k) fi[k] -= grads[n++];
-    }
-  }
+  const std::vector<int> &local = fix_MBX->whole_local;    // set in this step by pre_force()
+  for (size_t n = 0; n < local.size(); ++n)
+    for (int k = 0; k < 3; ++k) f[local[n]][k] -= grads[3 * n + k];
 
   if (vflag_either) {
     const std::vector<double> v = mbx->GetVirial();    // MBX: xx, xy, xz, yx, yy, yz, zx, zy, zz
