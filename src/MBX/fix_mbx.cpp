@@ -1370,6 +1370,8 @@ void FixMBX::mbx_init()
    Molecules are ordered by atom ID, so the order in which LAMMPS keeps its
    atoms does not matter and the instance stays valid until molecules are
    added or removed.  MBX then keeps its own lists on the GPU as well.
+   Atoms of type dp1 are no molecules but external charges; MBX gets their
+   charges and positions in mbx_update_xyz_whole().
 ------------------------------------------------------------------------- */
 
 void FixMBX::mbx_init_whole()
@@ -1380,19 +1382,27 @@ void FixMBX::mbx_init_whole()
   const tagint *const tag = atom->tag;
 
   std::vector<std::pair<tagint, int>> mols;
-  bool is_ext = false;
+  std::vector<tagint> ext;
   bigint natoms = 0;
   for (int i = 0; i < nlocal; ++i) {
     if (!mol_anchor[i]) continue;
-    mols.emplace_back(tag[i], mol_type[i]);
-    natoms += get_num_atoms_per_monomer(mol_names[mol_type[i]], is_ext);
+    bool is_ext = false;
+    const int na = get_num_atoms_per_monomer(mol_names[mol_type[i]], is_ext);
+    if (is_ext) {
+      ext.push_back(tag[i]);
+    } else {
+      mols.emplace_back(tag[i], mol_type[i]);
+      natoms += na;
+    }
   }
   std::sort(mols.begin(), mols.end());
+  std::sort(ext.begin(), ext.end());
 
-  if (natoms != nlocal)
-    error->all(FLERR, "[MBX] {} of {} atoms belong to complete molecules", natoms, nlocal);
+  if (natoms + (bigint) ext.size() != nlocal)
+    error->all(FLERR, "[MBX] {} of {} atoms belong to complete molecules or are external charges",
+               natoms + (bigint) ext.size(), nlocal);
 
-  bool same = mbx_impl->ptr_mbx && mols.size() == whole_anchor.size() &&
+  bool same = mbx_impl->ptr_mbx && mols.size() == whole_anchor.size() && ext == whole_ext &&
       whole_nonperiodic == domain->nonperiodic;
   for (size_t m = 0; same && m < mols.size(); ++m)
     same = mols[m].first == whole_anchor[m] && mols[m].second == whole_mtype[m];
@@ -1410,8 +1420,11 @@ void FixMBX::mbx_init_whole()
     whole_anchor.push_back(m.first);
     whole_mtype.push_back(m.second);
   }
+  whole_ext = ext;
   mbx_num_atoms = (int) natoms;
+  mbx_num_ext = (int) ext.size();
 
+  bool is_ext = false;
   whole_first.assign(1, 0);
   for (const int t : whole_mtype)
     whole_first.push_back(whole_first.back() + get_num_atoms_per_monomer(mol_names[t], is_ext));
@@ -1480,6 +1493,10 @@ void FixMBX::mbx_init_whole()
     error->all(FLERR,
                "[MBX] Incompatible coul/cut or coul/long pair style: coulombic interactions should "
                "be handled internally by MBX");
+  if (mbx_num_ext > 0 && !force->pair_match("coul/exclude", 0))
+    error->warning(FLERR,
+                   "[MBX] dp1 monomers present, but coul/exclude pair style not found. If using "
+                   "special_bonds, please include coul/exclude: ");
 
   if (print_verbose && first_step)
     utils::logmesg(lmp, "\n[MBX] Settings\n{}\n", mbx->GetCurrentSystemConfig());
@@ -1508,6 +1525,9 @@ void FixMBX::mbx_update_xyz_whole()
       if (whole_local[n] >= atom->nlocal ||
           tag[whole_local[n]] != whole_anchor[m] + (n - whole_first[m]))
         current = false;
+  for (size_t n = 0; current && n < whole_ext.size(); ++n)
+    if (whole_ext_local[n] >= atom->nlocal || tag[whole_ext_local[n]] != whole_ext[n])
+      current = false;
   if (!current) mbx_index_whole();
 
   double **x = atom->x;
@@ -1525,6 +1545,16 @@ void FixMBX::mbx_update_xyz_whole()
       domain->closest_image(x[i], x[local[j]], ximage);
       for (int k = 0; k < 3; ++k) xyz[n++] = ximage[k] + (xu[k] - x[i][k]) - domain->boxlo[k];
     }
+  }
+
+  if (mbx_num_ext > 0) {
+    std::vector<double> xyz_ext, chg_ext;
+    for (const int i : whole_ext_local) {
+      domain->unmap(x[i], atom->image[i], xu);
+      for (int k = 0; k < 3; ++k) xyz_ext.push_back(xu[k] - domain->boxlo[k]);
+      chg_ext.push_back(atom->q[i]);
+    }
+    mbx->SetExternalChargesAndPositions(chg_ext, xyz_ext);
   }
 
   bool new_box = false;
@@ -1567,6 +1597,13 @@ void FixMBX::mbx_index_whole()
                    whole_anchor[m] + (n - whole_first[m]));
       whole_local[n] = i;
     }
+
+  whole_ext_local.clear();
+  for (const tagint t : whole_ext) {
+    const int i = atom->map(t);
+    if (i < 0 || i >= atom->nlocal) error->one(FLERR, "[MBX] External charge {} is missing", t);
+    whole_ext_local.push_back(i);
+  }
 
   if (print_dipoles)
     for (int i = 0; i < atom->nmax; ++i)

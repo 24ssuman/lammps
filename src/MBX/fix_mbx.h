@@ -89,6 +89,8 @@ class FixMBX : public Fix {
   std::vector<int> whole_mtype;        // type of each molecule, same order
   std::vector<int> whole_first;        // atoms of molecule m: whole_first[m] to whole_first[m + 1] - 1
   std::vector<int> whole_local;        // local index of each atom, molecule by molecule
+  std::vector<tagint> whole_ext;       // tag of each external charge (dp1), ascending
+  std::vector<int> whole_ext_local;    // local index of each external charge, same order
   int whole_nonperiodic;               // domain->nonperiodic of that system
   double whole_cell[6];                // xprd, yprd, zprd, xy, xz, yz the MBX system has now
 

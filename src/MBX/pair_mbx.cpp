@@ -251,6 +251,13 @@ void PairMBX::compute_whole()
   for (size_t n = 0; n < local.size(); ++n)
     for (int k = 0; k < 3; ++k) f[local[n]][k] -= grads[3 * n + k];
 
+  if (fix_MBX->mbx_num_ext > 0) {    // the forces on the external charges (dp1)
+    const std::vector<double> grads_ext = mbx->GetExternalChargesGradients();
+    const std::vector<int> &ext = fix_MBX->whole_ext_local;
+    for (size_t n = 0; n < ext.size(); ++n)
+      for (int k = 0; k < 3; ++k) f[ext[n]][k] -= grads_ext[3 * n + k];
+  }
+
   if (vflag_either) {
     const std::vector<double> v = mbx->GetVirial();    // MBX: xx, xy, xz, yx, yy, yz, zx, zy, zz
     const int index[6] = {0, 4, 8, 1, 2, 5};           // LAMMPS: xx, yy, zz, xy, xz, yz
