@@ -199,7 +199,7 @@ runs on the GPU, if all of the following is true:
   There is none for classical force field monomers (`ff_mons` in the JSON
   file), the 4-body term, Buckingham and Lennard-Jones pairs and
   ``"dipole_method" : "aspc"``. External charges (`dp1`) need a recent
-  version of MBX-GPU; with an older one the run stops with a message.
+  version of MBX-GPU.
 
 The *gpu* keyword of the pair_coeff command chooses what happens:
 
